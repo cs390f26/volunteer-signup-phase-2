@@ -4,18 +4,18 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Confirm enlistment</title>
-    <link rel="stylesheet" href="/static/styles.css" />
+    <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
     <div class="page">
       <header class="site-header">
-        <a class="brand" href="/">
+        <a class="brand" href="index.html">
           Volunteers
           <span class="brand-tag">Find a role. Pick a time. Show up.</span>
         </a>
         <div class="header-actions">
-          <a class="btn btn-primary" href="/">All events</a>
-          <a class="btn btn-primary" href="/create">Create event</a>
+          <a class="btn btn-primary" href="index.html">All events</a>
+          <a class="btn btn-primary" href="create.html">Create event</a>
         </div>
       </header>
 
@@ -44,6 +44,7 @@
         </div>
       </div>
     </div>
+    <script src="config.js"></script>
     <script>
       const params = new URLSearchParams(window.location.search);
       const eventId = params.get("eventId");
@@ -80,7 +81,8 @@
         }
 
         const response = await fetch(
-          "/events/" +
+          API_BASE +
+            "/events/" +
             encodeURIComponent(eventId) +
             "/roles/" +
             encodeURIComponent(roleNumber) +
@@ -101,7 +103,7 @@
           return;
         }
         window.location.href =
-          "/role?eventId=" +
+          "role.html?eventId=" +
           encodeURIComponent(eventId) +
           "&roleNumber=" +
           encodeURIComponent(roleNumber);

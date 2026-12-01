@@ -4,17 +4,17 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Create event</title>
-    <link rel="stylesheet" href="/static/styles.css" />
+    <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
     <div class="page">
       <header class="site-header">
-        <a class="brand" href="/">
+        <a class="brand" href="index.html">
           Volunteers
           <span class="brand-tag">Find a role. Pick a time. Show up.</span>
         </a>
         <div class="header-actions">
-          <a class="btn btn-primary" href="/">All events</a>
+          <a class="btn btn-primary" href="index.html">All events</a>
         </div>
       </header>
 
@@ -67,13 +67,14 @@
         </div>
 
         <div class="create-actions">
-          <a class="btn btn-primary" href="/">Cancel</a>
+          <a class="btn btn-primary" href="index.html">Cancel</a>
           <button class="btn btn-primary" type="button" id="create-btn">
             Create
           </button>
         </div>
       </div>
     </div>
+    <script src="config.js"></script>
     <script>
       const rolesFields = document.getElementById("roles-fields");
       const addRoleBtn = document.getElementById("add-role");
@@ -271,7 +272,7 @@
           return;
         }
 
-        const response = await fetch("/events", {
+        const response = await fetch(API_BASE + "/events", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ name, description, date, roles }),
@@ -283,7 +284,7 @@
           );
           return;
         }
-        window.location.href = "/";
+        window.location.href = "index.html";
       });
     </script>
   </body>
