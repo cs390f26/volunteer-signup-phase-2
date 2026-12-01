@@ -12,8 +12,10 @@ import pytest
 
 from volunteer_signup.db import Database
 
-# Same host/port as python -m volunteer_signup.app (app.run(port=5000)).
-BASE_URL = "http://127.0.0.1:5000"
+# Pages are served by the static server (scripts/serve-ui.sh).
+BASE_URL = "http://127.0.0.1:8080"
+# The Flask API runs separately (python -m volunteer_signup.app, port 5000).
+API_URL = "http://127.0.0.1:5000"
 
 FOOD_DRIVE = {
     "event": {
@@ -65,7 +67,7 @@ HERITAGE_DAY = {
 
 def pytest_sessionstart(session):
     """Fail fast if the running app is not healthy."""
-    health_url = f"{BASE_URL}/health"
+    health_url = f"{API_URL}/health"
     try:
         with urllib.request.urlopen(health_url, timeout=1.0) as response:
             if response.status != 200:
@@ -77,7 +79,7 @@ def pytest_sessionstart(session):
                 )
     except (urllib.error.URLError, OSError) as exc:
         pytest.exit(
-            f"App not reachable at {BASE_URL}. "
+            f"API not reachable at {API_URL}. "
             "Start DynamoDB Local, create the tables, and run "
             "python -m volunteer_signup.app (see docs/development.md).\n"
             f"Details: {exc}",
