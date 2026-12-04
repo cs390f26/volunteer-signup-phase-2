@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Events</title>
-    <link rel="stylesheet" href="/static/styles.css" />
+    <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
     <div class="page">
@@ -14,13 +14,14 @@
           <span class="brand-tag">Find a role. Pick a time. Show up.</span>
         </div>
         <div class="header-actions">
-          <a class="btn btn-primary" href="/create">Create event</a>
+          <a class="btn btn-primary" href="create.html">Create event</a>
         </div>
       </header>
 
       <p class="page-status" id="list-status" hidden></p>
       <ul class="event-list" id="event-list"></ul>
     </div>
+    <script src="config.js"></script>
     <script>
       const list = document.getElementById("event-list");
       const status = document.getElementById("list-status");
@@ -46,7 +47,7 @@
 
       async function loadEvents() {
         status.hidden = true;
-        const response = await fetch("/events");
+        const response = await fetch(API_BASE + "/events");
         if (!response.ok) {
           status.hidden = false;
           status.textContent = "Could not load events.";
@@ -88,7 +89,7 @@
             const link = document.createElement("a");
             link.className = "choice choice-role";
             link.href =
-              "/role?eventId=" +
+              "role.html?eventId=" +
               encodeURIComponent(event.id) +
               "&roleNumber=" +
               encodeURIComponent(role.number);
