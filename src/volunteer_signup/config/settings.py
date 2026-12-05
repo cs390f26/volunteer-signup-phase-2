@@ -5,13 +5,10 @@ import os
 from dotenv import load_dotenv
 
 REQUIRED_SETTINGS = (
-    "AWS_ACCESS_KEY_ID",
-    "AWS_SECRET_ACCESS_KEY",
     "AWS_DEFAULT_REGION",
     "EVENTS_TABLE_NAME",
     "ROLES_TABLE_NAME",
     "SHIFTS_TABLE_NAME",
-    "DYNAMODB_ENDPOINT_URL",
 )
 
 
@@ -25,4 +22,8 @@ def ensure_settings() -> dict[str, str]:
             "Missing required settings: " + ", ".join(missing)
         )
 
-    return {name: os.environ[name] for name in REQUIRED_SETTINGS}
+    settings = {name: os.environ[name] for name in REQUIRED_SETTINGS}
+    endpoint = os.environ.get("DYNAMODB_ENDPOINT_URL")
+    if endpoint:
+        settings["DYNAMODB_ENDPOINT_URL"] = endpoint
+    return settings
