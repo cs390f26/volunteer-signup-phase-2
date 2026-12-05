@@ -55,3 +55,20 @@ def test_unexpected_error_returns_json_internal_error():
             "message": "Unable to complete the request",
         }
     }
+
+def test_cors_allows_static_site_preflight(db):
+    app = create_app(db=db)
+    client = app.test_client()
+
+    response = client.options(
+        "/events",
+        headers={
+            "Origin": "http://127.0.0.1:8080",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "Content-Type",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.headers["Access-Control-Allow-Origin"] == "*"
+    assert "POST" in response.headers["Access-Control-Allow-Methods"]

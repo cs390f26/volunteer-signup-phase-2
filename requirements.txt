@@ -7,3 +7,4 @@ pytest-playwright
 python-dotenv
 ruff
 setuptools
+flask-cors

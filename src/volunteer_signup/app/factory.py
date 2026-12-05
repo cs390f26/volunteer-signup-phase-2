@@ -1,12 +1,9 @@
-from pathlib import Path
-
 from flask import Flask, jsonify
+from flask_cors import CORS
 
 from volunteer_signup.app.routes import register_routes
 from volunteer_signup.db import Database
 from volunteer_signup.service import VolunteerSignupService
-
-PACKAGE_ROOT = Path(__file__).resolve().parents[1]
 
 
 def create_app(
@@ -14,11 +11,8 @@ def create_app(
     db: Database | None = None,
 ) -> Flask:
     """Create the Flask application and register its routes."""
-    app = Flask(
-        "volunteer_signup",
-        template_folder=str(PACKAGE_ROOT / "templates"),
-        static_folder=str(PACKAGE_ROOT / "static"),
-    )
+    app = Flask("volunteer_signup", static_folder=None)
+    CORS(app, origins="*", send_wildcard=True)
     database = db if db is not None else Database.from_env()
     application_service = (
         service if service is not None else VolunteerSignupService(database)

@@ -27,12 +27,14 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
 
     settings = ensure_settings()
-    db = Database(settings)
-
     if args.reset:
-        host = urlparse(settings["DYNAMODB_ENDPOINT_URL"]).hostname
+        endpoint = settings.get("DYNAMODB_ENDPOINT_URL")
+        host = urlparse(endpoint).hostname if endpoint else None
         if host not in LOCAL_HOSTS:
-            parser.error(f"--reset only runs against a local endpoint, not {host}")
+            parser.error("--reset only runs against a local DynamoDB endpoint")
+
+    db = Database(settings)
+    if args.reset:
         db.delete_tables()
 
     db.create_tables()

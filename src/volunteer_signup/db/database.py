@@ -19,13 +19,11 @@ class Database(TablesMixin, ReadsMixin, WritesMixin, SeedMixin):
 
     def __init__(self, settings: dict[str, str]):
         session = boto3.session.Session(
-            aws_access_key_id=settings["AWS_ACCESS_KEY_ID"],
-            aws_secret_access_key=settings["AWS_SECRET_ACCESS_KEY"],
-            region_name=settings["AWS_DEFAULT_REGION"],
+            region_name=settings["AWS_DEFAULT_REGION"]
         )
         self.resource = session.resource(
             "dynamodb",
-            endpoint_url=settings["DYNAMODB_ENDPOINT_URL"],
+            endpoint_url=settings.get("DYNAMODB_ENDPOINT_URL"),
             config=_BOTO_CONFIG,
         )
         self.client = self.resource.meta.client
