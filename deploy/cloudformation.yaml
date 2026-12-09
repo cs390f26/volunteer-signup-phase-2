@@ -1,0 +1,232 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Volunteer Signup API behind an Application Load Balancer and an Auto Scaling
+  group, with the Events, Roles, and Shifts tables in Amazon DynamoDB.
+  Instances use LabInstanceProfile so they can call DynamoDB without keys.
+  Deleting this stack deletes the tables and their data, the load balancer,
+  the Auto Scaling group, and the instances. The S3 website bucket that serves
+  the pages is not part of this stack.
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: The default VPC. The security groups and the target group use it.
+
+  SubnetIdA:
+    Type: AWS::EC2::Subnet::Id
+    Description: The default subnet in us-east-1a.
+
+  SubnetIdB:
+    Type: AWS::EC2::Subnet::Id
+    Description: The default subnet in us-east-1b.
+
+  GitBranch:
+    Type: String
+    Default: main
+    Description: >-
+      Branch of cs390f26/volunteer-signup-phase-2 that each instance downloads
+      deploy/userdata.sh from and clones. Push the branch before creating the
+      stack.
+    AllowedPattern: "^[A-Za-z0-9._/-]+$"
+    ConstraintDescription: A git branch name.
+
+Resources:
+  # --- Database ---------------------------------------------------------------
+  # The same three tables and keys that scripts/create_tables.py creates in
+  # DynamoDB Local. On-demand billing, so there is no capacity to manage. The
+  # stack owns the tables; instances never create them.
+
+  EventsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: Events
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: eventId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: eventId
+          KeyType: HASH
+
+  RolesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: Roles
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: eventId
+          AttributeType: S
+        - AttributeName: roleId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: eventId
+          KeyType: HASH
+        - AttributeName: roleId
+          KeyType: RANGE
+
+  ShiftsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: Shifts
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: roleKey
+          AttributeType: S
+        - AttributeName: shiftNumber
+          AttributeType: N
+      KeySchema:
+        - AttributeName: roleKey
+          KeyType: HASH
+        - AttributeName: shiftNumber
+          KeyType: RANGE
+
+  # --- Security groups --------------------------------------------------------
+  # The load balancer is the only thing the internet can reach on port 80. The
+  # instances accept HTTP only from the load balancer's security group.
+
+  BalancerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: volunteer-signup-balancer-sg
+      GroupDescription: SG for the load balancer allowing HTTP from anywhere.
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+          Description: HTTP
+
+  InstanceSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: volunteer-signup-instance-sg
+      GroupDescription: SG for API instances allowing SSH and HTTP from the load balancer.
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        # SSH is for debugging with the vockey key pair.
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: 0.0.0.0/0
+          Description: SSH
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          SourceSecurityGroupId: !GetAtt BalancerSecurityGroup.GroupId
+          Description: HTTP from the load balancer
+
+  # --- Instances --------------------------------------------------------------
+  # How each instance is built. LabInstanceProfile gives the instance a role
+  # that can call DynamoDB, so no AWS keys are stored on it. User data downloads
+  # deploy/userdata.sh from GitHub and runs it, which installs the API and
+  # starts gunicorn on port 80.
+
+  LaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: volunteer-signup-launch-template
+      LaunchTemplateData:
+        # Current Amazon Linux 2023 AMI in this region (x86_64).
+        ImageId: "{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64}}"
+        InstanceType: t3.micro
+        KeyName: vockey
+        IamInstanceProfile:
+          Name: LabInstanceProfile
+        SecurityGroupIds:
+          - !GetAtt InstanceSecurityGroup.GroupId
+        UserData:
+          Fn::Base64: !Sub |
+            #!/bin/bash
+            set -euo pipefail
+            curl -fsSL "https://raw.githubusercontent.com/cs390f26/volunteer-signup-phase-2/${GitBranch}/deploy/userdata.sh" \
+              -o /tmp/volunteer-signup-userdata.sh
+            bash /tmp/volunteer-signup-userdata.sh "${GitBranch}"
+
+  # --- Load balancer ----------------------------------------------------------
+  # The target group is the set of instances that receive requests. It calls
+  # GET /health on each one and only sends traffic to instances that return 200.
+
+  TargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: volunteer-signup-target-group
+      Port: 80
+      Protocol: HTTP
+      VpcId: !Ref VpcId
+      HealthCheckPath: /health
+      TargetType: instance
+
+  LoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: volunteer-signup-load-balancer
+      Scheme: internet-facing
+      Type: application
+      IpAddressType: ipv4
+      SecurityGroups:
+        - !GetAtt BalancerSecurityGroup.GroupId
+      Subnets:
+        - !Ref SubnetIdA
+        - !Ref SubnetIdB
+
+  Listener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref LoadBalancer
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref TargetGroup
+
+  # --- Auto Scaling -----------------------------------------------------------
+  # Runs 1 to 3 instances across two Availability Zones and registers each one
+  # with the target group. An instance that fails the load balancer's health
+  # check is replaced. New instances get 300 seconds to install and start
+  # before health checks count against them. The group waits for the tables
+  # and the listener so the first instance can pass its health check.
+
+  AutoScalingGroup:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    DependsOn:
+      - EventsTable
+      - RolesTable
+      - ShiftsTable
+      - Listener
+    Properties:
+      AutoScalingGroupName: volunteer-signup-auto-scaling
+      LaunchTemplate:
+        LaunchTemplateId: !Ref LaunchTemplate
+        Version: !GetAtt LaunchTemplate.LatestVersionNumber
+      VPCZoneIdentifier:
+        - !Ref SubnetIdA
+        - !Ref SubnetIdB
+      TargetGroupARNs:
+        - !Ref TargetGroup
+      HealthCheckType: ELB
+      HealthCheckGracePeriod: 300
+      MinSize: "1"
+      MaxSize: "3"
+      DesiredCapacity: "1"
+      Tags:
+        - Key: Name
+          Value: volunteer-signup-api
+          PropagateAtLaunch: true
+
+  # Target tracking: Auto Scaling creates two CloudWatch alarms and adds or
+  # removes instances to keep the group's average CPU near 50 percent.
+  CpuScalingPolicy:
+    Type: AWS::AutoScaling::ScalingPolicy
+    Properties:
+      AutoScalingGroupName: !Ref AutoScalingGroup
+      PolicyType: TargetTrackingScaling
+      TargetTrackingConfiguration:
+        PredefinedMetricSpecification:
+          PredefinedMetricType: ASGAverageCPUUtilization
+        TargetValue: 50
+
+Outputs:
+  LoadBalancerDNSName:
+    Description: DNS name of the load balancer. The API is at http:// and this name.
+    Value: !GetAtt LoadBalancer.DNSName
