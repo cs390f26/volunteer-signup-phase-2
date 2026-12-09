@@ -127,14 +127,18 @@ Example items, one taken and one open:
 
 ## Writes
 
-**Creating an event** writes the role and shift items first, then the event item last. Because an event can have up to 10 roles and 500 shifts, creation exceeds the 100 item limit of a single DynamoDB transaction, so the roles and shifts go out as a series of `BatchWriteItem` calls (25 items each). Writing the `Events` item last means a half written event never shows up in a Scan of `Events`, since the listing screen only learns event ids from that table.
+**Creating an event** claims the event id, then writes the remaining role and shift items, then the event item last.
+
+The claim is a `PutItem` of the event's first role (`roleId` `"01"`) conditioned on `attribute_not_exists(eventId)`. Every event has that role and it is always the first item written, so it exists exactly when the id has been used. The condition makes checking the id and taking it one atomic step. This matters because several API instances run at once and two of them can generate the same id at the same moment: only one claim succeeds, and the other fails before it has written anything and retries with a new id. A separate read to check the id, followed by unconditional writes, would let both pass the check and overwrite each other's roles and shifts.
+
+Because an event can have up to 10 roles and 500 shifts, creation exceeds the 100 item limit of a single DynamoDB transaction, so the remaining roles and the shifts go out as a series of `BatchWriteItem` calls (25 items each). Writing the `Events` item last means a half written event never shows up in a Scan of `Events`, since the listing screen only learns event ids from that table.
 
 Two properties of `BatchWriteItem` shape how this has to be done:
 
 - It can return `UnprocessedItems` when it is throttled, so the writer retries those with backoff until nothing is left. Treating a partial batch as success would produce a role whose shifts are missing.
 - It cannot carry a condition expression, and a put with an existing key silently overwrites that item. The event item is therefore written on its own with a `PutItem` conditioned on `attribute_not_exists(eventId)`, so a duplicate id fails loudly instead of replacing a live event (and stranding its roles under a new one).
 
-A creation that fails partway leaves role and shift items with no event item pointing at them. Nothing can reach them, since every read path starts from an event id and those ids only come from `Events`, so they waste a little storage and nothing else.
+A creation that fails partway leaves role and shift items with no event item pointing at them. Nothing can reach them, since every read path starts from an event id and those ids only come from `Events`, so they waste a little storage and nothing else. The leftover first role keeps that id claimed, so a later event is never created on top of them.
 
 **Signing up for a shift** is a `TransactWriteItems` of two operations:
 
