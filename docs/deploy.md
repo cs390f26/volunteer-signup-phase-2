@@ -1,31 +1,129 @@
 # Deployment
 
-## Local
+The system has three parts:
 
-Requires Docker and the `.venv` from [development.md](development.md).
+- **Website:** static files in an S3 bucket (`volunteer-signup-cs390`). The bucket is created by hand and is **not part of the stack**.
+- **API:** Flask under gunicorn on EC2 instances in an Auto Scaling group (1 to 3 instances), behind an Application Load Balancer.
+- **Database:** three managed DynamoDB tables (Events, Roles, Shifts), created by the stack. Instances reach them through the `LabInstanceProfile` role, so no AWS keys are stored anywhere.
 
-```bash
-scripts/run_local.sh
+```
+Browser --> S3 website --> (config.js) --> Load balancer --> Flask instances --> DynamoDB
 ```
 
-This starts DynamoDB Local, creates the tables, and runs the app at [http://127.0.0.1:5000](http://127.0.0.1:5000). Ctrl+C stops both. Load sample data with `python scripts/seed.py`.
+The pages and the API are different origins, so Flask sends CORS headers (`flask-cors`, wildcard origin; the app has no login or cookies). The pages learn the API address from `config.js`, which the upload script writes at upload time.
 
-## EC2
+For laptop setup, see [development.md](development.md).
 
-Launch an Amazon Linux 2023 instance with ports 22 and 80 open, and paste `deploy/userdata.sh` into User data. After a few minutes, open `http://<public-ip>/`.
+## What you need
 
-`userdata.sh` clones `main`, so merge changes first. It installs the app and DynamoDB Local, then:
+- The AWS CLI with working credentials. Check with `aws sts get-caller-identity`. Learner Lab credentials expire every few hours; copy a fresh block from the lab page when they do.
+- The branch you deploy pushed to GitHub. Instances clone it at boot. The default is `main`, so merge first.
 
-1. Starts `dynamodb-local.service` (port 8000).
-2. Creates the tables with `scripts/create_tables.py`.
-3. Starts `volunteer-signup.service` (gunicorn on port 80).
-
-Both services run as `ec2-user` and restart on reboot. Port 8000 is not exposed, and no real AWS keys are used. The tables start empty; to load sample data, run `.venv/bin/python scripts/seed.py` in `~/volunteer-signup-monolith`.
-
-Troubleshooting:
+## 1. Create the stack
 
 ```bash
-sudo cat /var/log/cloud-init-output.log
-systemctl status dynamodb-local volunteer-signup
-journalctl -u volunteer-signup -e
+scripts/deploy-api.sh            # deploys main
+scripts/deploy-api.sh my-branch  # or another pushed branch
+```
+
+The script finds the default VPC and its subnets in `us-east-1a` and `us-east-1b`, then creates the stack `volunteer-signup-api` from `deploy/cloudformation.yaml`, waits for it to finish, and prints the API address. The stack contains:
+
+- **DynamoDB:** the Events, Roles, and Shifts tables, with on-demand billing. The same keys that `scripts/create_tables.py` creates locally.
+- **Security groups:** the load balancer accepts HTTP (port 80) from anywhere. The instances accept HTTP only from the load balancer's security group, plus SSH (port 22) for debugging.
+- **Load balancer:** an internet-facing Application Load Balancer with one HTTP listener on port 80, forwarding to a target group whose health check is `GET /health`.
+- **Auto Scaling:** a launch template (Amazon Linux 2023, `t3.micro`, `LabInstanceProfile`) and a group of 1 to 3 instances across two Availability Zones. A target-tracking policy keeps average CPU near 50 percent. An instance that fails the load balancer's health check is replaced, and new instances get 300 seconds to start.
+
+Each instance runs `deploy/userdata.sh` at first boot. It installs Python and git, clones the repo at the chosen branch, installs `requirements.txt`, copies `config/prod.env` to `.env` (region and table names only), and starts `deploy/volunteer-signup.service`, which runs gunicorn with 8 workers on port 80. The instances never create tables; the stack owns them.
+
+The first instance needs a few minutes after the stack reports complete.
+
+## 2. Find the load balancer address
+
+`deploy-api.sh` prints it as `API: http://...`. To read it again later:
+
+```bash
+aws cloudformation describe-stacks --region us-east-1 --stack-name volunteer-signup-api \
+  --query "Stacks[0].Outputs[?OutputKey=='LoadBalancerDNSName'].OutputValue" --output text
+```
+
+Or open the stack's **Outputs** tab in the CloudFormation console. Check the API:
+
+```bash
+curl http://<ALB-DNS-NAME>/health      # {"status": "ok"}
+```
+
+Use `http://`, not `https://`: the load balancer has only an HTTP listener.
+
+## 3. Create the website bucket (once)
+
+The bucket is not part of the stack. It must exist before the load balancer address does, and deleting the stack must not delete the site.
+
+1. In S3, create a bucket in `us-east-1` named `volunteer-signup-cs390`.
+2. Uncheck **Block all public access** and acknowledge the warning.
+3. Open **Properties**, then **Static website hosting**, choose **Enable**, and set the index document to `index.html`.
+4. Open **Permissions**, then **Bucket policy**, and save:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Sid": "PublicReadForWebsite",
+    "Effect": "Allow",
+    "Principal": "*",
+    "Action": "s3:GetObject",
+    "Resource": "arn:aws:s3:::volunteer-signup-cs390/*"
+  }]
+}
+```
+
+This lets anyone read files. It allows no upload, delete, or listing.
+
+## 4. Upload the pages
+
+```bash
+scripts/upload-site.sh http://<ALB-DNS-NAME> volunteer-signup-cs390
+```
+
+The script copies `ui/` to a temporary folder, writes `config.js` there with the load balancer address (the committed `ui/config.js` keeps `localhost` and is never changed), and runs `aws s3 sync --delete`. The site is then at:
+
+```
+http://volunteer-signup-cs390.s3-website-us-east-1.amazonaws.com
+```
+
+Run the script again whenever the pages change or the load balancer address changes, for example after recreating the stack.
+
+Check the result:
+
+```bash
+curl http://volunteer-signup-cs390.s3-website-us-east-1.amazonaws.com/config.js
+```
+
+It should show the load balancer address.
+
+## 5. Test scaling
+
+```bash
+hey -z 60s -c 100 http://<ALB-DNS-NAME>/events
+```
+
+In the console, watch the Auto Scaling group's **Activity** and **Monitoring** tabs. CPU rises, CloudWatch alarms fire, and the group grows toward 3 instances. After the load stops it shrinks back to 1.
+
+## 6. Troubleshooting
+
+- **No healthy targets:** EC2, Target Groups, then the **Targets** tab. A new instance needs a few minutes to boot.
+- **Instance boot log** (SSH in with the `vockey` key): `sudo cat /var/log/cloud-init-output.log`
+- **API log:** `journalctl -u volunteer-signup -e`
+- **Empty event list on the website:** open the browser console. A CORS error means the deployed branch lacks `flask-cors`. A request to `localhost` means `config.js` was not overwritten, so rerun the upload script. Confirm the address with the `curl` above.
+
+## 7. Delete everything
+
+```bash
+scripts/delete-api.sh
+```
+
+This deletes the stack: the instances, Auto Scaling group, load balancer, security groups, and the DynamoDB tables **including all their data**. It does not touch the bucket. Empty and delete the bucket separately:
+
+```bash
+aws s3 rm s3://volunteer-signup-cs390 --recursive
+aws s3 rb s3://volunteer-signup-cs390
 ```
