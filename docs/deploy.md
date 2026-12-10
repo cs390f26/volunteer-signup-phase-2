@@ -17,6 +17,7 @@ For laptop setup, see [development.md](development.md).
 ## What you need
 
 - The AWS CLI with working credentials. Check with `aws sts get-caller-identity`. Learner Lab credentials expire every few hours; copy a fresh block from the lab page when they do.
+- Turn off the AWS CLI pager in each new terminal with `export AWS_PAGER=""`. Otherwise some commands stop at an `(END)` screen and the scripts look stuck.
 - The branch you deploy pushed to GitHub. Instances clone it at boot. The default is `main`, so merge first.
 
 ## 1. Create the stack
@@ -55,6 +56,8 @@ curl http://<ALB-DNS-NAME>/health      # {"status": "ok"}
 Use `http://`, not `https://`: the load balancer has only an HTTP listener.
 
 ## 3. Create the website bucket (once)
+
+Bucket names are shared by every AWS account, and `volunteer-signup-cs390` may already be taken. Pick your own name, for example `volunteer-signup-cs390-<yourname>`, and use it in place of `volunteer-signup-cs390` in steps 3, 4, and 7.
 
 The bucket is not part of the stack, so deleting or recreating the API deployment never deletes the site.
 
