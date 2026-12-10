@@ -2,13 +2,13 @@
 
 The system has three parts:
 
-- **Website:** static files in an S3 bucket (`volunteer-signup-cs390`). The bucket is created by hand and is **not part of the stack**.
+- **Website:** static files in an S3 bucket (`volunteer-signup-cs390`). The bucket is created and deleted by its own scripts and is **not part of the stack**.
 - **API:** Flask under gunicorn on EC2 instances in an Auto Scaling group (1 to 3 instances), behind an Application Load Balancer.
 - **Database:** three managed DynamoDB tables (Events, Roles, Shifts), created by the stack. Instances reach them through the `LabInstanceProfile` role, so no AWS keys are stored anywhere.
 
-```
-Browser --> S3 website --> (config.js) --> Load balancer --> Flask instances --> DynamoDB
-```
+![Architecture: the browser loads pages from S3 and calls the API through the load balancer](architecture.svg)
+
+The browser makes two kinds of requests. It loads the pages from the S3 bucket, and then the JavaScript in those pages calls the API on the load balancer directly. S3 never talks to the load balancer. The load balancer forwards each API call to a healthy instance, and the instance reads or writes DynamoDB.
 
 The pages and the API are different origins, so Flask sends CORS headers (`flask-cors`, wildcard origin; the app has no login or cookies). The pages learn the API address from `config.js`, which the upload script writes at upload time.
 
@@ -56,12 +56,18 @@ Use `http://`, not `https://`: the load balancer has only an HTTP listener.
 
 ## 3. Create the website bucket (once)
 
-The bucket is not part of the stack. It must exist before the load balancer address does, and deleting the stack must not delete the site.
+The bucket is not part of the stack, so deleting or recreating the API deployment never deletes the site.
 
-1. In S3, create a bucket in `us-east-1` named `volunteer-signup-cs390`.
-2. Uncheck **Block all public access** and acknowledge the warning.
-3. Open **Properties**, then **Static website hosting**, choose **Enable**, and set the index document to `index.html`.
-4. Open **Permissions**, then **Bucket policy**, and save:
+```bash
+scripts/create-site.sh volunteer-signup-cs390
+```
+
+The script takes the bucket name as its argument. Bucket names are shared by every AWS account, so it fails if another account already owns the name. It does four things in `us-east-1`:
+
+1. Creates the bucket.
+2. Turns off **Block public access**, which new buckets have on by default.
+3. Enables static website hosting with `index.html` as the index document.
+4. Attaches this bucket policy:
 
 ```json
 {
@@ -76,7 +82,7 @@ The bucket is not part of the stack. It must exist before the load balancer addr
 }
 ```
 
-This lets anyone read files. It allows no upload, delete, or listing.
+This lets anyone read files. It allows no upload, delete, or listing. The bucket starts empty; the next step uploads the pages.
 
 ## 4. Upload the pages
 
@@ -102,11 +108,30 @@ It should show the load balancer address.
 
 ## 5. Test scaling
 
+The scaling policy is target tracking on the group's average CPU, with a target of 50 percent. Auto Scaling creates two CloudWatch alarms from it, named `TargetTracking-volunteer-signup-auto-scaling-AlarmHigh-...` and `...-AlarmLow-...`:
+
+- **Scale out:** average CPU above 50 percent for 3 minutes in a row.
+- **Scale in:** average CPU below 35 percent for 15 minutes in a row.
+
+The load therefore has to last several minutes. A 60 second burst never adds an instance.
+
 ```bash
-hey -z 60s -c 100 http://<ALB-DNS-NAME>/events
+hey -z 6m -c 50 http://<ALB-DNS-NAME>/events
 ```
 
-In the console, watch the Auto Scaling group's **Activity** and **Monitoring** tabs. CPU rises, CloudWatch alarms fire, and the group grows toward 3 instances. After the load stops it shrinks back to 1.
+In the console, watch the Auto Scaling group's **Activity** and **Monitoring** tabs, and the two alarms under CloudWatch, **Alarms**. The history on those pages is what to screenshot. It is deleted with the stack, so take the screenshots before running `scripts/delete-api.sh`.
+
+A run on December 9, 2026 went roughly like this (about 310 requests per second, every response a 200):
+
+| Minutes after the load started | What happened |
+|---|---|
+| 3.5 | The scale-out alarm fired and the group launched a second instance. |
+| 6 | The load stopped. |
+| 6.5 | The second instance passed its health checks and joined the load balancer. |
+| 9.5 | The alarm was still in the alarm state, so the group launched a third instance. CPU is reported every 5 minutes, so the alarm lags the real load by a few minutes. |
+| 10 | The scale-out alarm cleared. |
+| 25.5 | The scale-in alarm fired after 15 quiet minutes and the group began removing two instances. |
+| 32.5 | The group was back to one instance. Each removed instance first spends 5 minutes draining connections. |
 
 ## 6. Troubleshooting
 
@@ -121,9 +146,10 @@ In the console, watch the Auto Scaling group's **Activity** and **Monitoring** t
 scripts/delete-api.sh
 ```
 
-This deletes the stack: the instances, Auto Scaling group, load balancer, security groups, and the DynamoDB tables **including all their data**. It does not touch the bucket. Empty and delete the bucket separately:
+This deletes the stack and waits until it is gone (about two minutes): the instances, Auto Scaling group, load balancer, security groups, and the DynamoDB tables **including all their data**. It does not touch the bucket. Delete the bucket separately:
 
 ```bash
-aws s3 rm s3://volunteer-signup-cs390 --recursive
-aws s3 rb s3://volunteer-signup-cs390
+scripts/delete-site.sh volunteer-signup-cs390
 ```
+
+This empties the bucket and then deletes it.

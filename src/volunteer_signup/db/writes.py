@@ -1,7 +1,6 @@
 import random
 import time
 
-from boto3.dynamodb.conditions import Key
 from botocore.exceptions import BotoCoreError, ClientError
 
 from volunteer_signup.db.errors import (
@@ -45,18 +44,26 @@ def _role_and_shift_items(event_id: str, roles: list[dict]) -> tuple[list[dict],
 class WritesMixin:
     """Creating events and signing volunteers up for shifts."""
 
-    def _event_id_in_use(self, event_id: str) -> bool:
-        if "Item" in self.events.get_item(
-            Key={"eventId": event_id}, ConsistentRead=True
-        ):
-            return True
-        # Role items left by a failed creation would otherwise show up under the new event.
-        page = self.roles.query(
-            KeyConditionExpression=Key("eventId").eq(event_id),
-            ConsistentRead=True,
-            Limit=1,
-        )
-        return bool(page["Items"])
+    def _claim_event_id(self, first_role: dict) -> None:
+        """Reserve an event id by writing the event's first role.
+
+        Every event has a role "01", and it is the first item written for an
+        event, so that item exists exactly when the id has been used, whether
+        by a live event or by a creation that failed partway. The condition
+        makes "is the id free?" and "take it" a single step inside DynamoDB.
+        When two API instances pick the same id at the same moment, only one
+        put succeeds; the other raises EventIdTakenError before it has written
+        anything, so it cannot overwrite the winner's roles or shifts.
+        """
+        try:
+            self.roles.put_item(
+                Item=first_role,
+                ConditionExpression="attribute_not_exists(eventId)",
+            )
+        except ClientError as error:
+            if error.response["Error"]["Code"] == "ConditionalCheckFailedException":
+                raise EventIdTakenError(first_role["eventId"]) from error
+            raise
 
     def create_event(self, event: dict, roles: list[dict]) -> None:
         """Store an event with its roles and shifts.
@@ -70,11 +77,10 @@ class WritesMixin:
         role_items, shift_items = _role_and_shift_items(event_id, roles)
 
         with database_errors():
-            if self._event_id_in_use(event_id):
-                raise EventIdTakenError(event_id)
+            self._claim_event_id(role_items[0])
 
             with self.roles.batch_writer() as writer:
-                for item in role_items:
+                for item in role_items[1:]:
                     writer.put_item(Item=item)
             with self.shifts.batch_writer() as writer:
                 for item in shift_items:

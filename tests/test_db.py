@@ -298,11 +298,63 @@ def test_create_event_rejects_id_used_by_leftover_roles(db):
         db.create_event(make_event("orphan01"), make_roles())
 
 
-def test_create_event_conditional_put_catches_a_race(seeded_db, monkeypatch):
-    monkeypatch.setattr(seeded_db, "_event_id_in_use", lambda event_id: False)
+def test_create_event_with_same_id_leaves_the_first_event_intact(db):
+    # Two API instances generate the same id. The first one to claim it wins.
+    winner_roles = [
+        {"label": "Winner", "shifts": [{"startTime": "13:00", "endTime": "14:00"}]},
+    ]
+    loser_roles = [
+        {
+            "label": "Loser 1",
+            "shifts": [
+                {"startTime": "09:00", "endTime": "10:00"},
+                {"startTime": "10:00", "endTime": "11:00"},
+            ],
+        },
+        {"label": "Loser 2", "shifts": [{"startTime": "09:00", "endTime": "10:00"}]},
+    ]
+    db.create_event(make_event("same0001"), winner_roles)
 
     with pytest.raises(EventIdTakenError):
-        seeded_db.create_event(make_event("k7m2xq9p"), make_roles())
+        db.create_event(make_event("same0001"), loser_roles)
+
+    assert [r["label"] for r in db.list_roles("same0001")] == ["Winner"]
+    assert [
+        (s["startTime"], s["endTime"]) for s in db.list_shifts("same0001", 1)
+    ] == [("13:00", "14:00")]
+    assert db.list_shifts("same0001", 2) == []
+
+
+def test_create_event_claim_is_a_single_conditional_write(db, monkeypatch):
+    # The id is claimed by the write itself, with no separate "is it free?"
+    # read that another instance could slip in behind.
+    reads = []
+    monkeypatch.setattr(db.events, "get_item", lambda **kw: reads.append(kw))
+    monkeypatch.setattr(db.roles, "query", lambda **kw: reads.append(kw))
+    real_put = db.roles.put_item
+    puts = []
+
+    def record_put(**kwargs):
+        puts.append(kwargs)
+        return real_put(**kwargs)
+
+    monkeypatch.setattr(db.roles, "put_item", record_put)
+
+    db.create_event(make_event(), make_roles(role_count=2))
+
+    assert reads == []
+    assert puts[0]["Item"]["roleId"] == "01"
+    assert puts[0]["ConditionExpression"] == "attribute_not_exists(eventId)"
+
+
+def test_create_event_never_replaces_an_existing_event_item(db):
+    # Backstop: the event item itself is also written with a condition.
+    db.events.put_item(Item={**make_event("taken001"), "name": "Original"})
+
+    with pytest.raises(EventIdTakenError):
+        db.create_event(make_event("taken001"), make_roles())
+
+    assert db.get_event("taken001")["name"] == "Original"
 
 
 # sign_up

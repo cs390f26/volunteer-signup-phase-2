@@ -28,8 +28,9 @@ This document records issues found during review and their current status.
 8. The health check only checked the Events table.
    - Resolved by checking Events, Roles, and Shifts.
 
+9. Event creation could corrupt data when two API instances generated the same event ID at the same moment. `db.create_event()` read whether the ID was free and then wrote the roles and shifts unconditionally, so both instances could pass the check and overwrite each other's items.
+   - Resolved by claiming the ID with a conditional put of the first role before anything else is written. `specs/db.md` describes the claim.
+
 ## Remaining documentation issues
 
-1. `specs/db.md` should explicitly describe the pre-write event ID check performed by `db.create_event()` before role and shift items are written.
-
-2. `specs/db.md` says unprocessed batch items are retried with backoff. The implementation uses Boto3's `batch_writer`, which automatically resends unprocessed items during later flushes, while Botocore handles throttling retries and backoff.
+1. `specs/db.md` says unprocessed batch items are retried with backoff. The implementation uses Boto3's `batch_writer`, which automatically resends unprocessed items during later flushes, while Botocore handles throttling retries and backoff.
