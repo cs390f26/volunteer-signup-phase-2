@@ -20,6 +20,15 @@ For laptop setup, see [development.md](development.md).
 - Turn off the AWS CLI pager in each new terminal with `export AWS_PAGER=""`. Otherwise some commands stop at an `(END)` screen and the scripts look stuck.
 - The branch you deploy pushed to GitHub. Instances clone it at boot. The default is `main`, so merge first.
 
+## Quick version: one command each way
+
+```bash
+scripts/deploy-all.sh volunteer-signup-cs390   # steps 1 to 4: stack, bucket, upload
+scripts/delete-all.sh volunteer-signup-cs390   # step 7: stack, then bucket
+```
+
+`deploy-all.sh` runs `deploy-api.sh`, creates the bucket with `create-site.sh` only if it does not exist yet, and uploads the pages with `upload-site.sh` using the stack's load balancer address. It takes an optional branch as a second argument. The bucket is still not part of the stack; these scripts only run both parts in order. The sections below explain each step.
+
 ## 1. Create the stack
 
 ```bash
@@ -30,13 +39,20 @@ scripts/deploy-api.sh my-branch  # or another pushed branch
 The script finds the default VPC and its subnets in `us-east-1a` and `us-east-1b`, then creates the stack `volunteer-signup-api` from `deploy/cloudformation.yaml`, waits for it to finish, and prints the API address. The stack contains:
 
 - **DynamoDB:** the Events, Roles, and Shifts tables, with on-demand billing. The same keys that `scripts/create_tables.py` creates locally.
-- **Security groups:** the load balancer accepts HTTP (port 80) from anywhere. The instances accept HTTP only from the load balancer's security group, plus SSH (port 22) for debugging.
+- **Security groups:** the load balancer accepts HTTP (port 80) from anywhere. The instances accept HTTP only from the load balancer's security group. There is no SSH rule and no key pair.
 - **Load balancer:** an internet-facing Application Load Balancer with one HTTP listener on port 80, forwarding to a target group whose health check is `GET /health`.
 - **Auto Scaling:** a launch template (Amazon Linux 2023, `t3.micro`, `LabInstanceProfile`) and a group of 1 to 3 instances across two Availability Zones. A target-tracking policy keeps average CPU near 50 percent. An instance that fails the load balancer's health check is replaced, and new instances get 300 seconds to start.
 
 Each instance runs `deploy/userdata.sh` at first boot. It installs Python and git, clones the repo at the chosen branch, installs `requirements.txt`, copies `config/prod.env` to `.env` (region and table names only), and starts `deploy/volunteer-signup.service`, which runs gunicorn with 8 workers on port 80. The instances never create tables; the stack owns them.
 
 The first instance needs a few minutes after the stack reports complete.
+
+### Security notes and known limits
+
+- **Role:** instances use `LabInstanceProfile` (the Learner Lab `LabRole`). Learner Lab does not let us create IAM roles, so we cannot give the instances a smaller role that allows only the three tables. In a normal account we would.
+- **Network:** the stack uses the default VPC, so the instances are in public subnets and get public IP addresses. Their security group still accepts HTTP only from the load balancer's security group. A production setup would put them in private subnets.
+- **HTTP only:** the load balancer has no HTTPS listener, because that needs a domain and a certificate. The app has no login or cookies, which is also why CORS allows any origin.
+- **No secrets:** DynamoDB has no password, and the instance role supplies AWS credentials, so nothing is stored in Secrets Manager and no keys are in the repo or on the instances.
 
 ## 2. Find the load balancer address
 
@@ -139,8 +155,8 @@ A run on December 9, 2026 went roughly like this (about 310 requests per second,
 ## 6. Troubleshooting
 
 - **No healthy targets:** EC2, Target Groups, then the **Targets** tab. A new instance needs a few minutes to boot.
-- **Instance boot log** (SSH in with the `vockey` key): `sudo cat /var/log/cloud-init-output.log`
-- **API log:** `journalctl -u volunteer-signup -e`
+- **Instance boot log:** in the EC2 console, select the instance, then **Actions**, **Monitor and troubleshoot**, **Get system log**. It includes the user data output.
+- **Instance not healthy:** the target group's **Targets** tab shows why the health check fails.
 - **Empty event list on the website:** open the browser console. A CORS error means the deployed branch lacks `flask-cors`. A request to `localhost` means `config.js` was not overwritten, so rerun the upload script. Confirm the address with the `curl` above.
 
 ## 7. Delete everything

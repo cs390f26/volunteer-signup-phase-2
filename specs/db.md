@@ -135,7 +135,7 @@ Because an event can have up to 10 roles and 500 shifts, creation exceeds the 10
 
 Two properties of `BatchWriteItem` shape how this has to be done:
 
-- It can return `UnprocessedItems` when it is throttled, so the writer retries those with backoff until nothing is left. Treating a partial batch as success would produce a role whose shifts are missing.
+- It can return `UnprocessedItems` when it is throttled. Boto3's `batch_writer` resends those items in its later flushes until nothing is left, and Botocore retries throttled calls with backoff. Treating a partial batch as success would produce a role whose shifts are missing.
 - It cannot carry a condition expression, and a put with an existing key silently overwrites that item. The event item is therefore written on its own with a `PutItem` conditioned on `attribute_not_exists(eventId)`, so a duplicate id fails loudly instead of replacing a live event (and stranding its roles under a new one).
 
 A creation that fails partway leaves role and shift items with no event item pointing at them. Nothing can reach them, since every read path starts from an event id and those ids only come from `Events`, so they waste a little storage and nothing else. The leftover first role keeps that id claimed, so a later event is never created on top of them.
