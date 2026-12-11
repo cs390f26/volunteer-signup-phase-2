@@ -101,15 +101,10 @@ Resources:
     Type: AWS::EC2::SecurityGroup
     Properties:
       GroupName: volunteer-signup-instance-sg
-      GroupDescription: SG for API instances allowing SSH and HTTP from the load balancer.
+      GroupDescription: SG for API instances allowing HTTP from the load balancer only.
       VpcId: !Ref VpcId
       SecurityGroupIngress:
-        # SSH is for debugging with the vockey key pair.
-        - IpProtocol: tcp
-          FromPort: 22
-          ToPort: 22
-          CidrIp: 0.0.0.0/0
-          Description: SSH
+        # No SSH: the only way in is HTTP from the load balancer.
         - IpProtocol: tcp
           FromPort: 80
           ToPort: 80
@@ -130,7 +125,6 @@ Resources:
         # Current Amazon Linux 2023 AMI in this region (x86_64).
         ImageId: "{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64}}"
         InstanceType: t3.micro
-        KeyName: vockey
         IamInstanceProfile:
           Name: LabInstanceProfile
         SecurityGroupIds:

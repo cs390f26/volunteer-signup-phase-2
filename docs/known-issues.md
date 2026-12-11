@@ -31,6 +31,5 @@ This document records issues found during review and their current status.
 9. Event creation could corrupt data when two API instances generated the same event ID at the same moment. `db.create_event()` read whether the ID was free and then wrote the roles and shifts unconditionally, so both instances could pass the check and overwrite each other's items.
    - Resolved by claiming the ID with a conditional put of the first role before anything else is written. `specs/db.md` describes the claim.
 
-## Remaining documentation issues
-
-1. `specs/db.md` says unprocessed batch items are retried with backoff. The implementation uses Boto3's `batch_writer`, which automatically resends unprocessed items during later flushes, while Botocore handles throttling retries and backoff.
+10. `specs/db.md` said unprocessed batch items are retried with backoff by our own code. The implementation uses Boto3's `batch_writer`, which resends unprocessed items during later flushes, while Botocore handles throttling retries and backoff.
+   - Resolved by correcting the wording in `specs/db.md`.

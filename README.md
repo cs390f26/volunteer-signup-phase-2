@@ -9,6 +9,7 @@ The product specifications are maintained in the separate [Volunteer Signup spec
 - **Pages:** the HTML, CSS, and JavaScript in `ui/` are served from an S3 website bucket. The bucket has its own create, upload, and delete scripts and is not part of the API deployment.
 - **API:** Flask serves only the JSON API, with `flask-cors` because the pages and the API are different origins. In production it runs under gunicorn on EC2 instances in an Auto Scaling group (1 to 3 instances) behind an Application Load Balancer, which checks `GET /health`.
 - **Database:** the `Events`, `Roles`, and `Shifts` tables are in Amazon DynamoDB. Instances reach them with the `LabInstanceProfile` role, so no AWS keys are stored on them.
+- **Security:** the load balancer accepts HTTP on port 80 from anywhere. The instances accept HTTP only from the load balancer's security group, with no SSH.
 
 The browser loads the pages from S3, and the JavaScript calls the load balancer directly. On a laptop the same code runs with the pages on port 8080, the API on port 5000, and DynamoDB Local on port 8000; the `.env` file selects local or production settings, so no code changes are needed between them.
 
@@ -18,6 +19,7 @@ See [docs/architecture.svg](docs/architecture.svg) for the diagram.
 
 - [Development setup](docs/development.md): run the pages, the API, and DynamoDB Local; load or reset data; run tests
 - [Deployment](docs/deploy.md): create and delete the API stack and the website bucket, upload the pages, test scaling
+- [Known issues](docs/known-issues.md)
 - [Team Git process](docs/process.md)
 
 ## Quick start (local)
@@ -51,3 +53,14 @@ scripts/serve-ui.sh
 ```
 
 Open [http://localhost:8080/index.html](http://localhost:8080/index.html). [http://127.0.0.1:5000/health](http://127.0.0.1:5000/health) returns `{"status": "ok"}` when the API can reach its tables.
+
+## Deploy to AWS (one command)
+
+With working AWS CLI credentials and the branch pushed to GitHub:
+
+```bash
+scripts/deploy-all.sh <BUCKET_NAME>   # API stack, website bucket, upload the pages
+scripts/delete-all.sh <BUCKET_NAME>   # delete the API stack, then the bucket
+```
+
+The bucket is separate from the API stack. [docs/deploy.md](docs/deploy.md) explains each step and the single-step scripts.
